@@ -306,6 +306,40 @@ def capacity(run):
     return min(run['workers'] or maximum,maximum)
 
 
+def import_slots(c,run,now):
+    """Reserve room for stills before tasks enter the FIFO broker.
+
+    Allow analysis to overlap indexing on their separate workers, but cap
+    the downstream backlog. Return reading rows for crash recovery.
+    """
+    rid,limit=run['id'],capacity(run)
+    reading=c.execute("""SELECT id FROM items WHERE run=? AND state='reading'
+                         ORDER BY id LIMIT ?""",(rid,limit)).fetchall()
+    free=limit-len(reading)
+    if not free:return reading
+    video='('+' OR '.join('LOWER(path) LIKE ?' for _ in ingress.VIDEO)+')'
+    suffixes=tuple('%.'+ext for ext in sorted(ingress.VIDEO))
+    def pending(kind):
+        return c.execute("""SELECT id FROM items WHERE run=? AND state IN ('pending','retry')
+                            AND due<=? AND """+kind+" ORDER BY id LIMIT ?",
+                         (rid,now,*suffixes,free)).fetchall()
+    images=pending('NOT '+video)
+    videos=pending(video)
+    if not images or not videos:
+        return [*reading,*(images or videos)]
+    active,indexing=c.execute("""SELECT COUNT(*),COUNT(CASE WHEN state='index' THEN 1 END)
+        FROM items WHERE run=? AND state IN ('reading','analysis','index') AND """+video,
+        (rid,*suffixes)).fetchone()
+    quota=max(1,limit//4)
+    # One indexing video per reserved slot can overlap the next analysis.
+    active-=min(indexing,quota)
+    # If only one slot is free, keep FIFO unless an earlier video is still in flight.
+    if free==1 and not active:
+        return [*reading,min(images[0],videos[0],key=lambda r:r['id'])]
+    take=min(len(videos),max(free-len(images),min(free-1,quota-active)))
+    return [*reading,*videos[:take],*images[:free-take]]
+
+
 def schedule():
     from assethub_backend.queue import celery_tasks as t
     with db() as c:
@@ -329,8 +363,7 @@ def schedule():
         rid=run['id']
         sync(c,rid)
         scanning=c.execute('SELECT 1 FROM dirs WHERE run=? LIMIT 1',(rid,)).fetchone()
-        rows=c.execute("""SELECT id FROM items WHERE run=? AND state IN ('reading','pending','retry') AND due<=?
-                ORDER BY state='reading' DESC,id LIMIT ?""",(rid,time.time(),capacity(run))).fetchall()
+        rows=import_slots(c,run,time.time())
     if scanning and t.broker().set('scan:'+str(rid),1,nx=True,ex=60):t.walk.apply_async(args=[rid],queue='importer')
     for r in rows:
         i=r['id']

@@ -13,6 +13,15 @@ _RULES = {key(name): (mode, codes if isinstance(codes, list) else [codes])
           for name, codes in MAPPING[mode].items()}
 
 
+def branch_aliases(gid):
+    """Reviewed direct aliases for unresolved objects in older search projections."""
+    if not gid or not gid.startswith(CATEGORY):
+        return ()
+    prefix=gid[len(CATEGORY):]+'-'
+    return tuple(alias for alias,target in MAPPING['aliases'].items()
+                 if (MAPPING['direct'].get(target,'')+'-').startswith(prefix))
+
+
 def canonical_item(name):
     return _ITEMS.get(key(name), "") if isinstance(name, str) else ""
 

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("ASSETHUB_TAXONOMY_DIR", ROOT.parents[2] / ".taxonomy")).resolve()
 CATEGORY = "gid://shopify/TaxonomyCategory/"
 RELEASE = "2026-08"
-RULE_VERSION = "ingestion-4.0"
+RULE_VERSION = "ingestion-5.0"
 MAPPING = json.loads((ROOT / "mapping.json").read_text(encoding="utf8"))
 WARDROBE = json.loads((ROOT.parent / "media/wardrobe.json").read_text(encoding="utf8"))
 

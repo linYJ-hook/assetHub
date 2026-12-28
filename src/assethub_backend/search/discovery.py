@@ -11,7 +11,8 @@ from fastapi import HTTPException
 
 from assethub_backend.media.media_contract import CLOTH, PRODUCT, FRAME, describe, match_term, BRANDS
 from assethub_backend.search.evidence import frame_hits
-from assethub_backend.search.terms import bind
+from assethub_backend.search.terms import bind, safe_words, PRIVATE
+from assethub_backend.providers import bailian
 from assethub_backend.search.selection import parse_ids, distinct_discovery
 from assethub_backend.taxonomy.resolve import category_name, dictionary_version
 from assethub_backend.taxonomy.snapshot import reader
@@ -59,11 +60,9 @@ def phrase(q, rows, version):
             known=BRANDS.get(''.join(brand.split()).upper(),brand)
             if known in BRANDS.values():tokens.append(known)
     allowed = {v for values in OPTIONS.values() for v in values}
-    # Only a short, standalone search noun can leave the local literal channel.
-    for word in q.query.split():
-        if word in allowed or (word==q.query.strip() and re.fullmatch(r'[一-鿿a-zA-Z]{1,16}',word)
-                               and not re.search('客户|姓名|联系人|文件|路径|内部|私密|订单|微信|手机号码|key|user|admin',word,re.I)):
-            tokens.append(word)
+    # Reject the entire unknown fragment when any of its tokens is sensitive.
+    safe=safe_words(q.query)
+    tokens.extend(word for word in q.query.split() if word in allowed or word in safe)
     for pair in q.prefer:
         k,v = pair.split('=',1)
         tokens.append(standard((fields | FRAME)[k],v))
@@ -85,7 +84,7 @@ def phrase(q, rows, version):
     checked = text if q.semantic else ' '.join('品牌' if v in BRANDS.values() else v for v in filter(None,tokens))
     if not text or not re.fullmatch(r'[a-zA-Z\u3400-\u9fff\s，、]{1,80}', checked) or len(text)>80:
         return ''
-    if re.search('密码|密钥|令牌|电话|地址|账号|邮箱|身份证|secret|token|password|bearer',text,re.I):
+    if PRIVATE.search(''.join(text.split())):
         return ''
     return ' '.join(text.split())
 
@@ -129,7 +128,7 @@ def vectors(q, image, text, seed, excluded, rank, out):
         threshold = None if seed and (q.related or q.same_style) else q_minimum(q)
         # Retain weaker second frames for corroboration only, never as standalone hits.
         if not seed and not image and q.min_score is None:
-            threshold = .10
+            threshold = min(q_minimum(q),SEMANTIC_LIMITS[bailian.DIM][2])
         for i,p in enumerate(page[:PAGE]):
             if threshold is not None and p['score'] < threshold:
                 continue
@@ -148,9 +147,15 @@ def vectors(q, image, text, seed, excluded, rank, out):
     return points
 
 
-def semantic_scores(matches):
+# Absolute minimum, relative margin and auxiliary frame cutoff by index dimension.
+SEMANTIC_LIMITS = {1024:(.15,.20,.10), 2560:(.12,.15,.10)}
+
+
+def semantic_scores(matches, *, multi_frame=False, floor_fill=.10):
     """Cap the strongest frame at the top-two mean, preserving weaker frame scores."""
     top = sorted((p['score'] for p in matches.values()),reverse=True)[:2]
+    if multi_frame and len(top)==1:
+        top.append(floor_fill)
     return sum(top)/len(top) if top else -1
 
 
@@ -208,7 +213,7 @@ def candidate(raw, sql, points, q, tax, rows, seed_product, clues, target, prefe
 def q_minimum(q):
     if q.min_score is not None:
         return q.min_score
-    return .60 if q.same_style or q.related or q.similar else .15
+    return .60 if q.same_style or q.related or q.similar else SEMANTIC_LIMITS[bailian.DIM][0]
 
 
 def validate(q,image):
@@ -316,6 +321,7 @@ def discover(q,image,tax,rows,catalog,rank):
     ranked = []
     ids = (sql.keys() | by_id.keys()) - excluded - delivered.keys()
     semantic = visual and not (image or ref) and q.min_score is None
+    _,margin,auxiliary = SEMANTIC_LIMITS[bailian.DIM]
     candidates = []
     for row in visible(catalog,ids):
         i = row['id']
@@ -327,9 +333,11 @@ def discover(q,image,tax,rows,catalog,rank):
         order,version = sql.get(i,(None,None))
         if version and revision!=version:
             order = None
-        candidates.append((row,order,matches,semantic_scores(matches) if semantic else -1))
+        multi = row.get('type')=='video' and len(row.get('shots') or ())>=2
+        score = semantic_scores(matches,multi_frame=multi,floor_fill=auxiliary) if semantic else -1
+        candidates.append((row,order,matches,score))
     # Compute the relative floor only after visibility and revision checks.
-    floor = max((c[3] for c in candidates), default=-1) - .20
+    floor = max((c[3] for c in candidates), default=-1) - margin
     for row,order,matches,score in candidates:
         if semantic:
             matches = {n:dict(p,score=min(score,p['score'])) for n,p in matches.items()

@@ -1,12 +1,13 @@
 """Deterministic Chinese phrase binding. Preserve unknown terms for literal matching."""
 from functools import lru_cache
+import re
 from assethub_backend.media.media_contract import BRANDS, CLOTH, FRAME, PRODUCT
 from assethub_backend.taxonomy.normalize import OPTIONS, TAX, text
 from assethub_backend.taxonomy.resolve import ITEM_ALIASES
 
 
 BROAD = {'鞋':'鞋履','鞋子':'鞋履','包':'箱包','包包':'箱包','上衣':'上装','裙子':'裙装','裤子':'裤装'}
-BRANCHES = {'帽子':'aa-2-17','长裤':'aa-1-12'}
+BRANCHES = {'帽子':'aa-2-17','长裤':'aa-1-12','玩具':'tg-5'}
 
 
 def vocabulary():
@@ -62,11 +63,23 @@ def parse_word(value):
     return parse(0)
 
 
+PRIVATE = re.compile('客户|姓名|联系人|文件|路径|内部|私密|订单|微信|手机号码|key|user|admin|密码|密钥|令牌|电话|地址|账号|邮箱|身份证|secret|token|password|bearer',re.I)
+
+
+def safe_words(query):
+    words=query.split()
+    if (1<=len(words)<=3 and all(re.fullmatch(r'[一-鿿a-zA-Z]{1,16}',w) for w in words)
+            and not PRIVATE.search(''.join(words))):
+        return words
+    return []
+
+
 def bind(q,rows):
     if not q.query or q.wear:return q,rows
     row=dict(rows[0]) if rows else {}
     fields={}
     literal=[]
+    tokens=safe_words(q.query)
     for token in q.query.split():
         parts=parse_word(token)
         if not parts:
@@ -89,7 +102,7 @@ def bind(q,rows):
     if row.get('shade') and row.get('color') and row['shade'] not in TAX['colors'].get(row['color'],()):
         return q,None
     # Keep the shopper's original noun for the independent visual channel.
-    if (q.query in BROAD or q.query in BRANCHES) and not (q.semantic or rows or q.category_gid
+    if any(t in BROAD or t in BRANCHES for t in tokens) and not (q.semantic or rows or q.category_gid
             or q.similar or q.same_style or q.related or q.mode=='exact'):
         fields['semantic']=q.query
     return q.model_copy(update=dict(fields,query=' '.join(literal))),[row] if row else []

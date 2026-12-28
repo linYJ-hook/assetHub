@@ -133,7 +133,7 @@ def backfill():
                 update(c,row['id'])
 
 
-def object_match(rows, product, params, partial=False):
+def object_match(rows, product, params, partial=False, allow_aliases=False):
     # Each alias selects a different garment of one person in this frame.
     aliases=[]
     tests=[]
@@ -149,8 +149,19 @@ def object_match(rows, product, params, partial=False):
             tests.append(f'{name}.person=o0.person')
             tests.extend(f'{name}.ordinal<>o{j}.ordinal' for j in range(i))
         for label,values in attrs.items():
-            tests.append('('+' OR '.join(f'JSON_CONTAINS({name}.attrs,%s)' for _ in values)+')')
+            choices=[f'JSON_CONTAINS({name}.attrs,%s)' for _ in values]
             params.extend(json.dumps({label:v}) for v in values)
+            if allow_aliases and label=='ancestor_gids':
+                # Older projections store the raw name only in keywords. The
+                # evidence pass verifies the exact alias on this same subject.
+                from assethub_backend.taxonomy.resolve import branch_aliases
+                names=branch_aliases(values[0][0])
+                if names:
+                    words=' OR '.join('LOCATE(%s,s.keywords)>0' for _ in names)
+                    choices.append(f"(JSON_CONTAINS({name}.attrs,%s) AND ({words}))")
+                    params.append(json.dumps({'classification_status':'pending'}))
+                    params.extend(alias.lower() for alias in names)
+            tests.append('('+' OR '.join(choices)+')')
     return 'EXISTS (SELECT 1 FROM '+','.join(aliases)+' WHERE '+' AND '.join(tests)+')'
 
 
@@ -181,9 +192,9 @@ def conditions(filters, rows, query, params, web=True, scope='any', facet=False,
                 for k,values in rows[0].items():
                     attrs[k]=[v for v in values if k not in product or v in product[k]]
             if all(attrs.values()):
-                choices.append(object_match([attrs],True,params,partial=partial and scope=='any'))
+                choices.append(object_match([attrs],True,params,partial=partial and scope=='any',allow_aliases=partial))
         if scope!='product':
-            outfit=object_match(rows,False,params) if rows or not web else '1'
+            outfit=object_match(rows,False,params,allow_aliases=partial) if rows or not web else '1'
             choices.append('(f.products=0 AND '+outfit+')' if web else outfit)
         tests.append('('+' OR '.join(choices or ['0'])+')')
     if tests:

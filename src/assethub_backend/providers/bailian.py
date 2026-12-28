@@ -320,13 +320,22 @@ def analyse(path, cache, ref=0, frames=None, prompt=PROMPT, *, motion=False):
         if frames:
             keys=FRAME_KEYS-{'不可见属性','外底接地面可见'}
             prompt+='每个镜头对象只允许以下键：'+'、'.join(sorted(keys))+'。不可见属性、外底接地面可见和可见结构只放在对应商品或人物服饰对象内。'
-    body={'model':MODEL,'max_tokens':min(4096,640+640*len(parts)),'stream':False,'temperature':0,'enable_thinking':False,
+    if frames:
+        prompt=(prompt.replace('"包装品牌":[],"商品品牌":[],','')
+                .replace('每帧必填包装品牌和商品品牌两个数组','包装品牌与商品品牌有值时分别输出数组')
+                .replace('商品品牌、包装品牌必须分别输出数组。','商品品牌、包装品牌有值时分别输出数组。')
+                .replace('不确定填[]','不确定时省略').replace('无人时人物为空数组','无人时省略人物'))
+        prompt+='视频每帧必须保留帧号。无内容的空数组字段直接省略，品牌、人物、商品仅在有明确证据时输出。'
+    body={'model':MODEL,'max_tokens':min(8192,640+640*len(parts)),'stream':False,'temperature':0,'enable_thinking':False,
           'messages':[{'role':'user','content':parts+[{'type':'text','text':prompt}]}]}
     ticket=billing.reserve(cache.parent,ref,MODEL,len(parts))
     raw=send(body)
     doc=json.loads(raw)
     billing.record(cache.parent,ticket,doc.get('usage') or {},MODEL,REGION)
-    ev.event('scene_decode','started',count=len(parts))
+    choice=(doc.get('choices') or [{}])[0]
+    finish=choice.get('finish_reason') if isinstance(choice,dict) else None
+    ev.event('scene_decode','started',count=len(parts),max_tokens=body['max_tokens'],
+             finish_reason=finish if finish in ('stop','length','content_filter') else 'unknown')
     labels=decode(raw,len(parts))
     ev.event('scene_decode',shots=len(labels['shots']))
     if len(labels['shots'])!=len(parts):raise InvalidResponse()
@@ -365,12 +374,20 @@ def embed_v2(root,value,kind,ref=0,*,products=(),cache_only=False):
     words=[]
     if kind=='image' and len(products)==1:
         p=products[0]
-        if p.get('item') in CATEGORY and not p.get('evidence_source'):
-            words=[CATEGORY[p['item']],p['item'],standard('颜色',p.get('color'))]
-            brand=p.get('label_brand')
-            if brand in mc.BRANDS.values():
-                words.append(brand)
-    caption=' '.join(filter(None,words))
+        if not p.get('evidence_source'):
+            from assethub_backend.taxonomy.resolve import category_name
+            official=category_name(p['category_gid']) if p.get('category_gid') else ''
+            item=p.get('item')
+            if official:words.append(official)
+            if item in CATEGORY:
+                if not official:words.append(CATEGORY[item])
+                words.append(item)
+            if words:
+                words.append(standard('颜色',p.get('color')))
+                brand=p.get('label_brand')
+                if brand in mc.BRANDS.values():
+                    words.append(brand)
+    caption=' '.join(dict.fromkeys(filter(None,words)))
     with _embed_locks[hashlib.sha256(value).digest()[0] % len(_embed_locks)]:
         return _cached_embed(root,value,kind,ref,cache_only=cache_only,v2=True,caption=caption)
 

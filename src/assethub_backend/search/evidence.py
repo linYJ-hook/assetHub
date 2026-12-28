@@ -25,6 +25,10 @@ def product_match(product, row, q):
         gids = [product.get('category_gid')]
         if q.descendants:
             gids.extend(product.get('ancestor_gids') or [])
+            if not any(gids) and product.get('classification_status')=='pending':
+                from assethub_backend.taxonomy.resolve import branch_aliases
+                if product.get('raw_item') in branch_aliases(q.category_gid):
+                    gids.append(q.category_gid)
         if not check(gids, q.category_gid, missing, 'category_gid'):
             return None
     for attr in q.attributes:
