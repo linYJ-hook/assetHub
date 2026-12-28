@@ -59,7 +59,11 @@ def phrase(q, rows, version):
             known=BRANDS.get(''.join(brand.split()).upper(),brand)
             if known in BRANDS.values():tokens.append(known)
     allowed = {v for values in OPTIONS.values() for v in values}
-    tokens.extend(v for v in q.query.split() if v in allowed)
+    # Only a short, standalone search noun can leave the local literal channel.
+    for word in q.query.split():
+        if word in allowed or (word==q.query.strip() and re.fullmatch(r'[一-鿿a-zA-Z]{1,16}',word)
+                               and not re.search('客户|姓名|联系人|文件|路径|内部|私密|订单|微信|手机号码|key|user|admin',word,re.I)):
+            tokens.append(word)
     for pair in q.prefer:
         k,v = pair.split('=',1)
         tokens.append(standard((fields | FRAME)[k],v))
@@ -123,6 +127,9 @@ def vectors(q, image, text, seed, excluded, rank, out):
         # further ordinary visual hits cannot add references. Keep relationship
         # candidates for ID-based evidence even when their visual score is low.
         threshold = None if seed and (q.related or q.same_style) else q_minimum(q)
+        # Retain weaker second frames for corroboration only, never as standalone hits.
+        if not seed and not image and q.min_score is None:
+            threshold = .10
         for i,p in enumerate(page[:PAGE]):
             if threshold is not None and p['score'] < threshold:
                 continue
@@ -134,7 +141,17 @@ def vectors(q, image, text, seed, excluded, rank, out):
             break
     else:
         out['truncated'] = True
+    if not seed and not image and q.min_score is None:
+        # Auxiliary frames can lower a video's score, but never trigger a catalog read.
+        eligible = {(p['id'],p['revision']) for p in points if p['score']>=q_minimum(q)}
+        points = [p for p in points if (p['id'],p['revision']) in eligible]
     return points
+
+
+def semantic_scores(matches):
+    """Cap the strongest frame at the top-two mean, preserving weaker frame scores."""
+    top = sorted((p['score'] for p in matches.values()),reverse=True)[:2]
+    return sum(top)/len(top) if top else -1
 
 
 def visible(catalog, ids):
@@ -167,7 +184,9 @@ def candidate(raw, sql, points, q, tax, rows, seed_product, clues, target, prefe
             if point:
                 ranks['vector'] = point['rank']
                 hit['score'] = point['score']
-            key = (GROUP[group],len(missing),-preference,-hit.get('score',-2),
+            inferred = any(p.get('evidence_source')=='video_aggregated'
+                           for p in hit.get('matched_products',()))
+            key = (GROUP[group],len(missing),-preference,-hit.get('score',-2)+.02*inferred,
                    0 if point else sql,ref,frame['n'])
             hits.append((key,group,missing,evidence,ranks,hit))
     if not hits:
@@ -296,6 +315,8 @@ def discover(q,image,tax,rows,catalog,rank):
         by_id[p['id']].append(p)
     ranked = []
     ids = (sql.keys() | by_id.keys()) - excluded - delivered.keys()
+    semantic = visual and not (image or ref) and q.min_score is None
+    candidates = []
     for row in visible(catalog,ids):
         i = row['id']
         revision = row.get('revision')
@@ -306,6 +327,13 @@ def discover(q,image,tax,rows,catalog,rank):
         order,version = sql.get(i,(None,None))
         if version and revision!=version:
             order = None
+        candidates.append((row,order,matches,semantic_scores(matches) if semantic else -1))
+    # Compute the relative floor only after visibility and revision checks.
+    floor = max((c[3] for c in candidates), default=-1) - .20
+    for row,order,matches,score in candidates:
+        if semantic:
+            matches = {n:dict(p,score=min(score,p['score'])) for n,p in matches.items()
+                       if min(score,p['score']) >= max(q_minimum(q),floor)}
         if order or matches:
             hit = candidate(row,order,matches,q,tax,rows,seed_product,clues,
                             target or not visual,preferences,bool(q.similar or image))

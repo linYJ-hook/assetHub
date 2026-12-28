@@ -40,7 +40,7 @@ uv run --frozen python -m unittest discover -s cli
 
 - Linux 服务单元是历史部署模板，保留原主机路径和依赖约定。本次验证环境为 Windows。Linux 部署前需核实装机数据库服务名称、Python 环境和实际路径。
 - 素材库表定义见 [schema.sql](src/assethub_backend/maintenance/schema.sql)。连接配置由 Windows 服务从本机 AssetHub 数据目录读取，Linux 模板使用 `/etc/assethub-native.json`。共享来源与挂载点根据部署主机配置。
-- 主 API 和 worker 从服务账户配置读取百炼凭据。Qdrant 使用名为 visual 的 1024 维向量。
+- 主 API 和 worker 从服务账户配置读取百炼凭据。Qdrant 使用名为 visual 的向量。Windows 启动时读取 .env 中的 AH_VECTOR_DIM，1024 对应 assethub_native_v1，2560 对应 assethub_native_2560。切换前需在对应集合重建并校验全部在线向量，切换后重启 API 和 Worker。切换配置不会自动迁移历史数据。
 - 网页默认监听 127.0.0.1 的 8282 端口，API 使用 8788。后台队列状态在 `/api/v1/health/workers`。入口路径为 `/library`、`/imports`、`/connect` 和 `/health`。本机访问素材库即可管理素材，无需登录。
 - 在 Windows 项目根目录运行 [构建脚本](cli/windows/build.ps1) 生成 CLI、Codex 和 WorkBuddy 安装器。文件输出到 cli/windows，由开发者接入页提供下载。
 

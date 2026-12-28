@@ -48,7 +48,8 @@ def enqueue(db,ref):
 def purge(ref):
     qdrant('/delete?wait=true',{'filter':{'must':[{'key':'asset_id','match':{'value':ref}}]}})
 
-def records(root,a):
+def records(root,a,*,v2=False):
+    """Build points only. A future isolated rebuild can request the v2 profile."""
     ref=a['id']
     result=[]
     metadata=mc.frame_payloads(a)
@@ -103,7 +104,10 @@ def records(root,a):
         for n,path in enumerate(frames,1):
             shot=shots.get(n,{})
             img=inputs[n-1] if inputs else base64.b64decode(sf.preview(path))
-            visual,_=sf.embed(root,img,'image',ref)
+            if v2:
+                visual,_=sf.embed_v2(root,img,'image',ref,products=shot.get('products') or ())
+            else:
+                visual,_=sf.embed(root,img,'image',ref)
             payload=dict(asset_id=ref,frame=n,seconds=shot.get('seconds'),type=a['type'],model=sf.EMBED,
                          revision=a['revision'],trashed=False,**metadata.get(n,{}))
             if a.get('video'):

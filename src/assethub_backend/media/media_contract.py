@@ -39,9 +39,16 @@ def describe(asset,tax):
     structured=set()
     manual=asset.get('source')=='人工校对'
     original={}
-    for shot in asset.pop('shots'):
+    shots=asset.pop('shots')
+    inferred=asset.get('video_product')
+    if manual or asset.get('type')!='video' or any(s.get('products') for s in shots):
+        asset.pop('video_product',None)
+        inferred=None
+    for shot in shots:
         f=frame(shot['n'])
         f['products']=shot.get('products') or []
+        if inferred and shot['n'] in inferred['supporting_frames']:
+            f['products']=[inferred]
         if shot.get('observations'):f['observations']=shot['observations']
         if shot.get('wearables'):
             if manual:

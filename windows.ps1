@@ -100,7 +100,7 @@ if ((Test-Path "$data\mysql\my.ini") -and (Test-Path "$data\mysql\admin.ini")) {
 $envFile = Join-Path $PSScriptRoot '.env'
 if (Test-Path -LiteralPath $envFile -PathType Leaf) {
     foreach ($line in (Get-Content -LiteralPath $envFile -Encoding UTF8)) {
-        if ($line -cmatch '^\s*(BAILIAN_REGION|BAILIAN_WORKSPACE|STUDIOLAB_VISION|STUDIOLAB_SEND_PREVIEWS|AH_DAY_CNY|AH_MONTH_CNY|AH_AFTER_REF|AH_SCENE_DETECT|AH_VIDEO_FRAME_SIDE|AH_QUERY_INSTRUCTION|AH_HEIC_CACHE_MIB|AH_REDIS_PORT|DASHSCOPE_API_KEY|ASSETHUB_SHARE_ROOT)\s*=\s*(.+?)\s*$') {
+        if ($line -cmatch '^\s*(BAILIAN_REGION|BAILIAN_WORKSPACE|STUDIOLAB_VISION|STUDIOLAB_SEND_PREVIEWS|AH_DAY_CNY|AH_MONTH_CNY|AH_AFTER_REF|AH_SCENE_DETECT|AH_VIDEO_FRAME_SIDE|AH_VECTOR_DIM|AH_QUERY_INSTRUCTION|AH_HEIC_CACHE_MIB|AH_REDIS_PORT|DASHSCOPE_API_KEY|ASSETHUB_SHARE_ROOT)\s*=\s*(.+?)\s*$') {
             $key = $Matches[1]
             $value = $Matches[2].Trim('"', "'")
             if ($value -and $null -eq [Environment]::GetEnvironmentVariable($key)) {
@@ -123,7 +123,11 @@ $env:QDRANT__SERVICE__HOST = '127.0.0.1'
 $env:QDRANT__TELEMETRY_DISABLED = 'true'
 Start-AssetProcess qdrant "$data\vector" $qdrant '--disable-telemetry'
 $collections = Wait-AssetEndpoint 'http://127.0.0.1:6333/collections'
-if ('assethub_native_v1' -notin $collections.result.collections.name) {
+if ($env:AH_VECTOR_DIM -and $env:AH_VECTOR_DIM -notin @('1024','2560')) { throw 'Invalid AH_VECTOR_DIM' }
+if ($env:AH_VECTOR_DIM -eq '2560') {
+    $target = Invoke-RestMethod 'http://127.0.0.1:6333/collections/assethub_native_2560' -UseBasicParsing
+    if ($target.result.config.params.vectors.visual.size -ne 2560) { throw 'Verify 2560 collection before switching' }
+} elseif ('assethub_native_v1' -notin $collections.result.collections.name) {
     Invoke-RestMethod 'http://127.0.0.1:6333/collections/assethub_native_v1' -UseBasicParsing -Method Put -ContentType application/json -Body '{"vectors":{"visual":{"size":1024,"distance":"Cosine"}}}' | Out-Null
 }
 & $python -m assethub_backend.maintenance.migrate_search

@@ -3,6 +3,7 @@ from contextvars import ContextVar
 from contextlib import closing,contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
+import re
 import time,json,uuid,logging,traceback
 from assethub_backend.storage import task_store
 ctx=ContextVar('ingest',default=None)
@@ -15,6 +16,13 @@ def connect(root):
     db.execute('CREATE INDEX IF NOT EXISTS event_asset ON events(ref,id)')
     db.execute('CREATE INDEX IF NOT EXISTS event_hash ON events(digest,id)')
     return db
+
+def diagnostic_token(value):
+    if (isinstance(value,str) and re.fullmatch(r'[一-鿿A-Za-z_&.-]{1,24}',value)
+            and not re.search('客户|密码|密钥|令牌|电话|地址|账号|邮箱|身份证|secret|token|password|bearer',value,re.I)):
+        return value
+    return '[redacted]'
+
 
 def event(stage,status='ok',**info):
     state=ctx.get()

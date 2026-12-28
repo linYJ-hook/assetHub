@@ -21,8 +21,10 @@ KEY=os.environ.pop('DASHSCOPE_API_KEY','').strip()
 os.environ.pop('SILICONFLOW_API_KEY',None)
 MODEL='qwen3.8-omni-flash'
 EMBED='qwen3-vl-embedding'
-DIM=1024
-COLLECTION='assethub_native_v1'
+DIM=int(os.getenv('AH_VECTOR_DIM','1024'))
+if DIM not in (1024,2560):
+    raise ValueError('Unsupported AH_VECTOR_DIM')
+COLLECTION='assethub_native_v1' if DIM==1024 else 'assethub_native_2560'
 ENDPOINT='/compatible-mode/v1/chat/completions'
 VECTOR_PATH='/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding'
 ENGINE=os.getenv('STUDIOLAB_VISION','local')
@@ -56,6 +58,8 @@ PROMPT = """分析输入图片。只有多行尺码数值对照表才属于尺�
 
 class ConfigurationError(Exception): pass
 class RejectedRequest(Exception): pass
+FRAME_KEYS = frozenset(FIELDS) | {'帧','人物','商品构成','商品','细节部位','不可见属性','外底接地面可见'}
+
 class InvalidResponse(Exception): pass
 class TemporaryFailure(Exception): pass
 
@@ -150,13 +154,17 @@ def frame_list(obj,count):
         if '人物' in f:f['人物']=sequence(f['人物'])[:4]
     return frames
 
-def visible_object(item, *, sole_detail=False):
+def visible_object(item, *, sole_detail=False, frame=None):
     if not isinstance(item,dict):return None
     candidate={k:item.get(label) for k,label in norm.PRODUCT.items()}
     candidate['brand']=candidate.pop('label_brand')
-    candidate['outsole_visible'] = item.get('外底接地面可见') is True
-    candidate['hidden'] = [k for k, label in norm.PRODUCT.items()
-                           if label in (item.get('不可见属性') if isinstance(item.get('不可见属性'),list) else [])]
+    # A negative visibility hint always wins. A frame hint alone cannot prove a sole detail.
+    frame=frame or {}
+    flag='外底接地面可见'
+    candidate['outsole_visible'] = (item.get(flag,frame.get(flag)) is True
+                                    and frame.get(flag,True) is True)
+    hidden=sequence(frame.get('不可见属性'))+sequence(item.get('不可见属性'))
+    candidate['hidden'] = [k for k,label in norm.PRODUCT.items() if label in hidden]
     candidate['visible_features'] = item.get('可见结构')
     return norm.observation(candidate, sole_detail=sole_detail)
 
@@ -182,9 +190,13 @@ def decode(raw, count=1):
             return v
 
         for frame in frames:
-            if not isinstance(frame,dict) or set(frame)-set(FIELDS)-{'帧','人物','商品构成','商品'}:
+            if not isinstance(frame,dict):
                 raise InvalidResponse()
-            n=frame['帧']
+            if unexpected := set(frame)-FRAME_KEYS:
+                ev.event('model_decode','unexpected_frame_keys',position=len(seen)+1,
+                         keys=[ev.diagnostic_token(k) for k in sorted(unexpected)[:8]])
+                raise InvalidResponse()
+            n=frame.get('帧')
             if type(n)!=int or not 1<=n<=count or n in seen:
                 raise InvalidResponse()
             seen.add(n)
@@ -229,7 +241,7 @@ def decode(raw, count=1):
                     raw_color=next(iter(sequence(item.get('颜色'))),'')
                     if isinstance(raw_color,str) and ('<' in raw_color or '>' in raw_color):
                         raise InvalidResponse()
-                    p=visible_object(item)
+                    p=visible_object(item,frame=frame)
                     if not p:
                         issues['人物']='missing_item'
                         continue
@@ -255,9 +267,9 @@ def decode(raw, count=1):
             subjects,_=separate_packaging(sequence(frame.get('商品')))
             purposes=set(fields.get('素材用途',[]))
             if subjects:
-                sole_detail = ('细节展示' in purposes and '鞋底' in sequence(frame.get('细节部位'))
+                sole_detail = ('细节展示' in purposes and '鞋底' in [standard('细节部位',v) for v in sequence(frame.get('细节部位'))[:3]]
                                and not set(fields.get('拍摄角度',[])) & {'侧面','斜侧面'})
-                obj=visible_object(subjects[0],sole_detail=sole_detail) if len(subjects)==1 else None
+                obj=visible_object(subjects[0],sole_detail=sole_detail,frame=frame) if len(subjects)==1 else None
                 if not obj or obj.get('item')=='套装' or obj.get('quantity') in ('多件','多双'):
                     issues['商品']='ambiguous'
                 elif purposes & {'开箱','细节展示'} and not purposes & {'尺码表','图文说明','空镜'}:
@@ -305,6 +317,9 @@ def analyse(path, cache, ref=0, frames=None, prompt=PROMPT, *, motion=False):
         prompt+="每帧增加商品构成字符串，取单品、多个独立商品、人物穿搭、人物商品展示、非商品主体或未确认。穿在身上或上脚优先人物穿搭，手持实物仅手部不算穿搭。同一双鞋或一件商品的局部算单品，多个独立商品含不同配色和多件平铺，包装及道具不计件。"
         prompt+=GUIDE+f"共{len(parts)}张输入，严格返回{len(parts)}个镜头对象。单张拼图只算一帧，人物分开，不拆图。仅返回一个JSON对象。"
         if frames:prompt+="视频补充规则优先。根据连续变化，每帧镜头用途允许最多三项。盖子从闭合到打开才标开盒，已敞开不算。撕拉袋、掀包装纸、从塑封中抽出标拆封，同时拿离盒袋标取出商品。仅手持或旋转全貌选商品展示，重点看鞋底、后跟、商标或拉链选细节展示。整袋抛到地上未打开选包装展示。"
+        if frames:
+            keys=FRAME_KEYS-{'不可见属性','外底接地面可见'}
+            prompt+='每个镜头对象只允许以下键：'+'、'.join(sorted(keys))+'。不可见属性、外底接地面可见和可见结构只放在对应商品或人物服饰对象内。'
     body={'model':MODEL,'max_tokens':min(4096,640+640*len(parts)),'stream':False,'temperature':0,'enable_thinking':False,
           'messages':[{'role':'user','content':parts+[{'type':'text','text':prompt}]}]}
     ticket=billing.reserve(cache.parent,ref,MODEL,len(parts))
@@ -341,6 +356,25 @@ def embed(root,value,kind,ref=0,*,cache_only=False):
     with _embed_locks[hashlib.sha256(value).digest()[0] % len(_embed_locks)]:
         return _cached_embed(root,value,kind,ref,cache_only=cache_only)
 
+# Isolated rebuild profile. Live indexing and cache lookups remain on v1.
+V2_COLLECTION='assethub_native_v2'
+V2_DIM=2560
+
+
+def embed_v2(root,value,kind,ref=0,*,products=(),cache_only=False):
+    words=[]
+    if kind=='image' and len(products)==1:
+        p=products[0]
+        if p.get('item') in CATEGORY and not p.get('evidence_source'):
+            words=[CATEGORY[p['item']],p['item'],standard('颜色',p.get('color'))]
+            brand=p.get('label_brand')
+            if brand in mc.BRANDS.values():
+                words.append(brand)
+    caption=' '.join(filter(None,words))
+    with _embed_locks[hashlib.sha256(value).digest()[0] % len(_embed_locks)]:
+        return _cached_embed(root,value,kind,ref,cache_only=cache_only,v2=True,caption=caption)
+
+
 def _query_instruction(kind):
     if kind=='text' and os.getenv('AH_QUERY_INSTRUCTION')=='1':
         return 'Retrieve product images and video frames matching the visible details in the query.'
@@ -364,7 +398,7 @@ def _embedding_path(root,value,kind,instruction):
         except FileNotFoundError:pass
     return dest
 
-def _cached_embed(root,value,kind,ref=0,*,cache_only=False):
+def _cached_embed(root,value,kind,ref=0,*,cache_only=False,v2=False,caption=""):
     if kind not in ('image','text') or (not cache_only and engine()!='bailian'):
         raise ConfigurationError()
     if kind=='image' and (not value.startswith(b'\xff\xd8') or len(value)>2000000):
@@ -372,14 +406,22 @@ def _cached_embed(root,value,kind,ref=0,*,cache_only=False):
     cache=root/'bailian-embeddings'
     cache.mkdir(exist_ok=True,mode=0o700)
     instruction=_query_instruction(kind)
-    dest=_embedding_path(root,value,kind,instruction)
+    dimension=V2_DIM if v2 else DIM
+    if v2:
+        instruction='Retrieve e-commerce product images or video frames matching the query.' if kind=='text' else ''
+        key=json.dumps([V2_COLLECTION,host(),EMBED,dimension,kind,instruction,caption]).encode()
+        dest=cache/(hashlib.sha256(key+value).hexdigest()+'.json')
+    else:
+        dest=_embedding_path(root,value,kind,instruction)
     if dest.exists():
         vec=json.loads(dest.read_text())
         usage=None
     else:
         if cache_only:raise PermissionError('embedding not cached')
         content={'text':value.decode()} if kind=='text' else {'image':'data:image/jpeg;base64,'+base64.b64encode(value).decode()}
-        body={'model':EMBED,'input':{'contents':[content]},'parameters':{'dimension':DIM,'enable_fusion':False}}
+        contents=[content]
+        if caption:contents.append({'text':caption})
+        body={'model':EMBED,'input':{'contents':contents},'parameters':{'dimension':dimension,'enable_fusion':bool(caption)}}
         if instruction:body['parameters']['instruct']=instruction
         ticket=billing.reserve(root,ref,EMBED,int(kind=='image'))
         doc=json.loads(send(body,VECTOR_PATH))
@@ -389,7 +431,7 @@ def _cached_embed(root,value,kind,ref=0,*,cache_only=False):
         if len(result)!=1:
             raise InvalidResponse()
         vec=result[0].get('embedding')
-    if not isinstance(vec,list) or len(vec)!=DIM or not all(type(v) in (float,int) and math.isfinite(v) for v in vec) or not any(vec):
+    if not isinstance(vec,list) or len(vec)!=dimension or not all(type(v) in (float,int) and math.isfinite(v) for v in vec) or not any(vec):
         raise InvalidResponse()
     if usage is not None:
         tmp=dest.with_suffix('.%d.tmp'%os.getpid())

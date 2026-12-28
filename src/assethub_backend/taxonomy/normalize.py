@@ -81,6 +81,10 @@ def brands(values):
     return result[:3]
 
 
+class UnpublishedField(ValueError):
+    """A deterministic validation failure. Repeating inference cannot publish a value."""
+
+
 class SnapshotMismatch(ValueError):
     """Never silently reinterpret an analysis task under another published snapshot."""
 
@@ -303,11 +307,15 @@ def validate_labels(labels):
             if not isinstance(values,list) or not values:
                 raise ValueError('invalid field values')
             if label in ('包装品牌','商品品牌','全片品牌'):
-                valid=all(brands(v)==[v] for v in values)
+                invalid=[v for v in values if brands(v)!=[v]]
             else:
-                valid=all(v and standard(label,v)==v for v in values)
-            if not valid:
-                raise ValueError('unpublished field value')
+                invalid=[v for v in values if not v or standard(label,v)!=v]
+            if invalid:
+                from assethub_backend.operations import ingest_events as ev
+                name=ev.diagnostic_token(label)
+                bad=[ev.diagnostic_token(v) for v in invalid[:3]]
+                ev.event('validate_labels','unpublished_field',field=name,values=bad,frame=shot.get('n'))
+                raise UnpublishedField(f'unpublished field value {name}={bad}')
             permitted_tags.update(values)
         if shot.get('style_scope','scene') not in ('product','scene'):
             raise ValueError('invalid style scope')

@@ -195,7 +195,8 @@ def register(api,history):
         q=request.query_params
         if 'check' in q:return dict(ok=True,dictionary=media_contract.dictionary()['version'])
         if 'package' in q:return package(q['package'],'setup' in q,limit,output)
-        return FileResponse(STATIC/'connect.html')
+        page=(STATIC/'connect.html').read_text(encoding='utf8')
+        return HTMLResponse(page.replace('{{VECTOR_COLLECTION}}',operations.bailian.COLLECTION))
     @api.get('/ui/{file}')
     def ui(file:str):
         if file not in ('library.js','library.css','connect.js','connect.css','tools.js','settings.js','settings.css'):raise HTTPException(404)

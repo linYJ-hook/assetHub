@@ -102,6 +102,8 @@ def vector_scores(seed,rows):
     candidates=[a for a in rows if a['id']!=seed['id'] and single_image(a) and a.get('revision')]
     scores={}
     from assethub_backend.storage.resources_local import local_request
+    from assethub_backend.providers.bailian import COLLECTION
+    base='/collections/'+COLLECTION+'/points/'
     try:
         for start in range(0,len(candidates),100):
             revisions={a['id']:a['revision'] for a in [seed,*candidates[start:start+100]]}
@@ -110,12 +112,12 @@ def vector_scores(seed,rows):
                       with_payload=['asset_id','model','frame','trashed','revision'])
             # A query by point ID omits the reference from its own results.
             if not start:
-                response=local_request(6333,'GET','/collections/assethub_native_v1/points/'+str(body['query']),timeout=2)
+                response=local_request(6333,'GET',base+str(body['query']),timeout=2)
                 if response.status!=200:return {}
                 source=json.loads(response.data)['result']['payload']
                 if (source.get('revision')!=seed['revision'] or source.get('trashed')
                     or source.get('model')!='qwen3-vl-embedding' or source.get('asset_id')!=seed['id']):return {}
-            response=local_request(6333,'POST','/collections/assethub_native_v1/points/query',
+            response=local_request(6333,'POST',base+'query',
                          json.dumps(body),{'Content-Type':'application/json'},timeout=2)
             if response.status!=200:break
             for hit in json.loads(response.data)['result']['points']:

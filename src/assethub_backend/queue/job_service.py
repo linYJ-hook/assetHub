@@ -187,7 +187,7 @@ def once(handler=process,target=None):
             detail = type(exc).__name__
             log.warning('ref=%d attempt=%d error=%s',row['ref'],n,detail)
             status = 'failed'
-            if n <= len(RETRY) and not isinstance(exc,(norm.SnapshotMismatch,sf.ConfigurationError,sf.RejectedRequest,sf.InvalidResponse)):
+            if n <= len(RETRY) and not isinstance(exc,(norm.SnapshotMismatch,norm.UnpublishedField,sf.ConfigurationError,sf.RejectedRequest,sf.InvalidResponse)):
                 status, due = 'retry',time.time()+RETRY[n-1]
         if target is not None and status in ('failed','denied','stale'):
             with native.db() as c:

@@ -78,6 +78,11 @@ def process_record(job):
                 revision=row['revision'],dictionary_version=doc.get('dictionary_version'),
                 rule_version=doc.get('rule_version'),shots=doc['shots'],links=doc.get('links',[])))
             del history[:-8]
+        doc.pop('video_product',None)
+        if row['kind']=='video':
+            from assethub_backend.analysis.aggregate import video_product
+            if inferred := video_product(shots):
+                doc['video_product']=inferred
         if obj:doc.update({k:obj[k] for k in norm.stamp()})
         doc.update(tags=list(dict.fromkeys(tags)),title=caption(shots,tags)+' #'+str(ref),
                    shots=shots,links=obj.get('rows',[]),source='本地分析' if bailian.ENGINE=='local' else 'AI 识别')

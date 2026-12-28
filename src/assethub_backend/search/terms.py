@@ -1,8 +1,12 @@
-"""Deterministic Chinese phrase binding. Keep unknown text local and literal."""
+"""Deterministic Chinese phrase binding. Preserve unknown terms for literal matching."""
 from functools import lru_cache
 from assethub_backend.media.media_contract import BRANDS, CLOTH, FRAME, PRODUCT
 from assethub_backend.taxonomy.normalize import OPTIONS, TAX, text
 from assethub_backend.taxonomy.resolve import ITEM_ALIASES
+
+
+BROAD = {'鞋':'鞋履','鞋子':'鞋履','包':'箱包','包包':'箱包','上衣':'上装','裙子':'裙装','裤子':'裤装'}
+BRANCHES = {'帽子':'aa-2-17','长裤':'aa-1-12'}
 
 
 def vocabulary():
@@ -28,6 +32,11 @@ def vocabulary():
     for brand in (*BRANDS,*BRANDS.values()):
         if brand.isdecimal():continue
         terms[brand.casefold()] = {'label_brand':BRANDS.get(brand,brand)}
+    for word,category in BROAD.items():
+        if category in TAX['categories']:
+            terms[word]={'category':category}
+    for word,code in BRANCHES.items():
+        terms[word]={'category_gid':'gid://shopify/TaxonomyCategory/'+code}
     return terms
 
 
@@ -65,10 +74,22 @@ def bind(q,rows):
             continue
         for facts in parts:
             for key,value in facts.items():
+                if key=='category_gid':
+                    if q.category_gid:
+                        if q.category_gid!=value:
+                            literal.append(next(word for word,code in BRANCHES.items() if value.endswith('/'+code)))
+                        continue
+                    if fields.get(key,value)!=value:return q,None
+                    fields.update(category_gid=value,descendants=True)
+                    continue
                 target=fields if key in FRAME else row
                 current=target.get(key) or (getattr(q,key,'') if key in FRAME else '')
                 if current and current!=value:return q,None
                 target[key]=value
     if row.get('shade') and row.get('color') and row['shade'] not in TAX['colors'].get(row['color'],()):
         return q,None
+    # Keep the shopper's original noun for the independent visual channel.
+    if (q.query in BROAD or q.query in BRANCHES) and not (q.semantic or rows or q.category_gid
+            or q.similar or q.same_style or q.related or q.mode=='exact'):
+        fields['semantic']=q.query
     return q.model_copy(update=dict(fields,query=' '.join(literal))),[row] if row else []
